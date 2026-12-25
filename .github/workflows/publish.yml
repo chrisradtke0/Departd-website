@@ -1,0 +1,103 @@
+name: Publish website
+
+# A change to site/ is checked, then WAITS for a person to approve it (environment "production"),
+# then is published to Cloudflare Pages and compared with the live pages.
+on:
+  push:
+    branches: [main]
+    paths: ['site/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One publish at a time, including its live check.
+concurrency:
+  group: publish-website
+  cancel-in-progress: false
+
+env:
+  PAGES_PROJECT: departd
+  # Must be the same as the production branch Cloudflare shows for this project.
+  PRODUCTION_BRANCH: main
+  LIVE_URL: https://www.departd.app
+
+jobs:
+  check:
+    name: Check the files (no keys)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 tools/check_site.py files
+
+  publish:
+    name: Publish (waits for approval)
+    needs: check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://www.departd.app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Stop if a newer website change is waiting
+        run: |
+          git fetch --quiet --depth=1 origin main
+          if ! git diff --quiet HEAD FETCH_HEAD -- site; then
+            echo "::error::A newer version of the website is waiting. Nothing was published. Approve the newest run instead."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install the publishing tool (exact versions from the lock file)
+        working-directory: tools
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Publish to Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::The two keys are not stored in the 'production' environment."
+            exit 1
+          fi
+          tools/node_modules/.bin/wrangler pages deploy site \
+            --project-name="$PAGES_PROJECT" --branch="$PRODUCTION_BRANCH" \
+            --commit-hash="$GITHUB_SHA" --commit-message="github ${GITHUB_SHA:0:8}" --commit-dirty=true
+
+      # A publish to the wrong branch only makes a preview, and unchanged files would still look right
+      # live. So ask Cloudflare which version is now in production. The list is never printed.
+      - name: Confirm Cloudflare took it as PRODUCTION
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -o pipefail
+          tools/node_modules/.bin/wrangler pages deployment list \
+            --project-name="$PAGES_PROJECT" --environment=production --json \
+            | python3 tools/check_site.py production "$GITHUB_SHA"
+
+  verify:
+    name: Compare the live pages with the files
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 tools/check_site.py live "$LIVE_URL"

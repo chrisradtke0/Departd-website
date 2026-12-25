@@ -1,0 +1,17 @@
+# Cloudflare Pages response headers — https://developers.cloudflare.com/pages/configuration/headers/
+# The site is fully static and self-hosted (fonts, images, one script, one stylesheet), so the
+# policy allows only this origin. static.cloudflareinsights.com is allowed in case Cloudflare Web
+# Analytics is switched on for the zone; it injects that beacon automatically.
+/*
+  ! Access-Control-Allow-Origin
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; img-src 'self' data:; style-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Strict-Transport-Security: max-age=31536000
+
+# One rule only: Pages merges every matching rule, so a second, overlapping Cache-Control rule would be
+# joined into a single contradictory header. File names aren't content-hashed, so keep this to a day.
+/assets/*
+  Cache-Control: public, max-age=86400
